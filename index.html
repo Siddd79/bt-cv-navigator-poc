@@ -58,6 +58,33 @@
   .truckpin{width:36px;height:36px;font-size:20px;background:#2F8CFF;border:3px solid #fff}
   #speedo{position:fixed;bottom:24px;right:70px;z-index:40;background:#14223Fee;border:1px solid #2F8CFF;color:#fff;border-radius:12px;padding:8px 14px;font-size:13px;display:none;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.5)}
   #speedo b{font-size:22px;display:block}
+  /* phone layout: map on top, panels below */
+  @media (max-width: 820px){
+    #app{flex-direction:column;height:auto}
+    #map{height:58vh;flex:none;order:1}
+    #side{width:100%;order:2;border-right:none;overflow:visible}
+    #legend{display:none}
+  }
+  /* navigation mode (Google Maps style) */
+  #navtop,#navbot,#navthen{display:none}
+  body.nav #side,body.nav #legend,body.nav #speedo,body.nav #mode{display:none!important}
+  body.nav #map{position:fixed!important;inset:0;height:100vh!important;width:100vw!important;z-index:10}
+  body.nav #navtop{display:flex;position:fixed;top:10px;left:10px;right:10px;z-index:60;background:#0F7A4A;color:#fff;border-radius:14px;padding:14px 16px;gap:14px;align-items:center;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  #navicon{font-size:40px;line-height:1;min-width:48px;text-align:center}
+  #navdist{font-size:26px;font-weight:800;line-height:1.1}
+  #navmsg{font-size:17px;font-weight:600;opacity:.95}
+  body.nav #navthen{display:block;position:fixed;top:112px;left:10px;z-index:60;background:#0B5C38;color:#fff;border-radius:10px;padding:6px 12px;font-size:14px;font-weight:600}
+  #navthen:empty{display:none!important}
+  body.nav #navbot{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:60;background:#12223F;border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom));align-items:center;gap:10px}
+  #navbot .eta{flex:1}
+  #navEta{font-size:24px;font-weight:800;color:#3DDC97}
+  #navbot button{padding:12px 14px;font-size:15px;font-weight:600}
+  #navexit{background:#C0392B;color:#fff}
+  body.nav #toast{top:130px}
+  body.nav .maplibregl-ctrl-bottom-right{bottom:84px}
+  .navarrow{width:0;height:0;border-left:16px solid transparent;border-right:16px solid transparent;border-bottom:34px solid #2F8CFF;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 2px 6px rgba(0,0,0,.6))}
+  #navbtns button{margin-top:8px}
+  button.go2{background:#0F9D58;color:#fff;font-weight:700;width:100%;padding:13px;font-size:16px}
 </style>
 </head>
 <body>
@@ -114,7 +141,13 @@
       <input id="to" type="text" placeholder="e.g. Indianapolis, IN" autocomplete="off">
       <div class="sugg" id="to-s"></div>
       <button class="link" id="sample">Use sample trip: Chicago → Indianapolis (I-65)</button>
+      <label>Travel by</label>
+      <select id="tmode"><option value="truck">🚛 Truck (truck-safe route)</option><option value="car">🚗 Car</option><option value="pedestrian">🚶 Walking</option></select>
       <button class="primary" id="go">Plan truck-safe route</button>
+      <div id="navbtns" style="display:none">
+        <button class="go2" id="navstart">🧭 Start navigation</button>
+        <button id="navdemo" style="width:100%">🧪 Demo navigation (simulated drive, with voice)</button>
+      </div>
       <div class="status" id="status"></div>
     </div>
 
@@ -202,6 +235,10 @@
     </div>
   </div>
   <div id="toast"></div>
+  <div id="navtop"><div id="navicon">⬆️</div><div><div id="navdist">—</div><div id="navmsg">Starting…</div></div></div>
+  <div id="navthen"></div>
+  <div id="navbot"><div class="eta"><div id="navEta">—</div><div id="navrem" class="note">—</div></div>
+    <button id="navvoice">🔊</button><button id="navcenter">◎</button><button id="navexit">✕ Exit</button></div>
   <div id="speedo"></div>
   <div id="map">
     <div id="legend">
@@ -324,6 +361,9 @@ function wireSearch(field){
 }
 wireSearch('from'); wireSearch('to');
 
+$('tmode').addEventListener('change', () => {
+  $('go').textContent = { truck:'Plan truck-safe route', car:'Plan car route', pedestrian:'Plan walking route' }[$('tmode').value];
+});
 $('usemyloc').onclick = () => {
   if (!navigator.geolocation) { status('This browser has no location access.', true); return; }
   const useIt = (lat, lon) => {
@@ -364,10 +404,13 @@ function truckParams(){
     vehicleWidth:  ((+$('wid').value || 0) * 0.3048).toFixed(2)
   };
   if ($('haz').checked) p.vehicleLoadType = 'USHazmatClass3';
+  const mode = $('tmode') ? $('tmode').value : 'truck';
+  if (mode !== 'truck') return { travelMode: mode };
   return p;
 }
-async function route(a, b, params){
-  const qs = new URLSearchParams({ key:key(), routeType:'fastest', traffic:'false', ...params });
+async function route(a, b, params, withIns){
+  const qs = new URLSearchParams({ key:key(), routeType:'fastest', traffic:'false', ...params,
+    ...(withIns ? { instructionsType:'text', language:'en-US' } : {}) });
   const url = `https://api.tomtom.com/routing/1/calculateRoute/${a.lat},${a.lon}:${b.lat},${b.lon}/json?${qs}`;
   const r = await fetch(url);
   if (!r.ok) {
@@ -381,7 +424,9 @@ async function route(a, b, params){
   const j = await r.json();
   const rt = j.routes[0];
   const coords = rt.legs.flatMap(l => l.points.map(p => [p.longitude, p.latitude]));
-  return { coords, meters: rt.summary.lengthInMeters, secs: rt.summary.travelTimeInSeconds };
+  const ins = ((rt.guidance && rt.guidance.instructions) || []).map(i => ({ off:i.routeOffsetInMeters, msg:i.message || '', man:i.maneuver || '',
+    street:i.street || '' }));
+  return { coords, meters: rt.summary.lengthInMeters, secs: rt.summary.travelTimeInSeconds, ins };
 }
 const mi = m => (m / 1609.344).toFixed(1) + ' mi';
 const hm = s => { const h = Math.floor(s/3600), m = Math.round((s%3600)/60); return (h ? h + ' h ' : '') + m + ' min'; };
@@ -399,6 +444,7 @@ $('go').onclick = async () => {
   // clear the previous trip
   map.getSource('truck').setData(line([])); map.getSource('car').setData(line([]));
   $('rescard').style.display = 'none'; $('wxcard').style.display = 'none'; $('inccard').style.display = 'none'; $('tscard').style.display = 'none';
+  if (typeof navExit === 'function' && nav.on) navExit(); $('navbtns').style.display = 'none';
   simStop(true); state.trip = null; $('simcard').style.display = 'none'; state.brItems = []; state.incItems = [];
   state.routeCoords = null; clearPois(); clearBridges(); clearParking(); clearHos(); $('hoscard').style.display = 'none'; $('faccard').style.display = 'none'; $('brcard').style.display = 'none'; $('pkcard').style.display = 'none';
   try {
@@ -406,7 +452,7 @@ $('go').onclick = async () => {
     const b = facilityDestination(bAddr);
     endMarkers.forEach(m => m.remove());
     endMarkers = [ endMarker(a, '#3DDC97'), endMarker(b, '#FF8A3D') ];
-    const [tr, cr] = await Promise.allSettled([ route(a, b, truckParams()), route(a, b, { travelMode:'car' }) ]);
+    const [tr, cr] = await Promise.allSettled([ route(a, b, truckParams(), true), route(a, b, { travelMode:'car' }) ]);
     const truck = tr.status === 'fulfilled' ? tr.value : null;
     const car   = cr.status === 'fulfilled' ? cr.value : null;
 
@@ -444,6 +490,7 @@ $('go').onclick = async () => {
       const hosReady = Promise.all([ parking(truck.coords), truckStops(truck.coords) ]).then(() => hosAdviser(truck, b.label));
       await Promise.all([ hosReady, bridges(truck.coords, car ? car.coords : null), weather(truck.coords), incidents(truck.coords) ]);
     }
+    if (truck) $('navbtns').style.display = 'block';
     if (truck) { $('simcard').style.display = 'block'; $('simout').innerHTML = '<div class="note">Press ▶ Start trip to drive this route.</div>'; }
     status('Done.');
   } catch(e){ status(e.message, true); }
@@ -970,6 +1017,165 @@ function renderReports(){
   }).join('') : '<div class="note">No active reports.</div>';
 }
 setInterval(renderReports, 1000);
+
+// ---------- Navigation mode: works like Google Maps ----------
+const nav = { on:false, src:null, watch:null, demoT:null, route:null, coords:null, cum:null, total:0, ins:[], spoken:{}, lastReroute:0,
+  busy:false, wake:null, marker:null, follow:true, demoKm:0, bearing:0, lastFix:null };
+const MAN = { TURN_LEFT:'⬅️', TURN_RIGHT:'➡️', SHARP_LEFT:'↙️', SHARP_RIGHT:'↘️', BEAR_LEFT:'↖️', KEEP_LEFT:'↖️', BEAR_RIGHT:'↗️', KEEP_RIGHT:'↗️',
+  STRAIGHT:'⬆️', DEPART:'⬆️', FOLLOW:'⬆️', MAKE_UTURN:'↩️', TRY_MAKE_UTURN:'↩️', ARRIVE:'🏁', ARRIVE_LEFT:'🏁', ARRIVE_RIGHT:'🏁',
+  ROUNDABOUT_RIGHT:'🔄', ROUNDABOUT_LEFT:'🔄', ROUNDABOUT_CROSS:'🔄', ROUNDABOUT_BACK:'🔄', ENTRANCE_RAMP:'↗️', ENTER_MOTORWAY:'↗️', ENTER_FREEWAY:'↗️',
+  ENTER_HIGHWAY:'↗️', TAKE_EXIT:'↗️', MOTORWAY_EXIT_LEFT:'↖️', MOTORWAY_EXIT_RIGHT:'↗️', TAKE_FERRY:'⛴️' };
+const walking = () => $('tmode').value === 'pedestrian';
+const fmtD = m => m < 160 ? Math.max(10, Math.round(m * 3.28084 / 10) * 10) + ' ft' : (m / 1609.344 < 10 ? (m / 1609.344).toFixed(1) : Math.round(m / 1609.344)) + ' mi';
+const sayD = m => m < 160 ? Math.max(10, Math.round(m * 3.28084 / 50) * 50) + ' feet' : (m / 1609.344).toFixed(1).replace(/\.0$/, '') + ' miles';
+const lc = t => t ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+let voiceOn = true;
+function speak(t){
+  if (!voiceOn || !window.speechSynthesis) return;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'en-US'; u.rate = 1; speechSynthesis.speak(u); } catch(_){}
+}
+function bearingOf(a, b){
+  const toR = Math.PI / 180, y = Math.sin((b[0]-a[0]) * toR) * Math.cos(b[1] * toR),
+        x = Math.cos(a[1] * toR) * Math.sin(b[1] * toR) - Math.sin(a[1] * toR) * Math.cos(b[1] * toR) * Math.cos((b[0]-a[0]) * toR);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+// closest point on the route: how far along (km), how far off (km), and the road direction there
+function project(p){
+  const co = nav.coords, lat0 = p[1] * Math.PI / 180, kx = 111.32 * Math.cos(lat0), ky = 110.57;
+  let best = { off:Infinity, km:0, i:1 };
+  for (let i = 1; i < co.length; i++){
+    const ax = co[i-1][0] * kx, ay = co[i-1][1] * ky, bx = co[i][0] * kx, by = co[i][1] * ky, px = p[0] * kx, py = p[1] * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx*dx + dy*dy;
+    let t = L2 ? ((px - ax) * dx + (py - ay) * dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(px - (ax + t*dx), py - (ay + t*dy));
+    if (d < best.off) best = { off:d, km: nav.cum[i-1] + t * (nav.cum[i] - nav.cum[i-1]), i };
+  }
+  best.bearing = bearingOf(co[best.i - 1], co[best.i]);
+  return best;
+}
+function navLoad(r){
+  nav.route = r; nav.coords = r.coords; nav.cum = cumKm(r.coords); nav.total = nav.cum[nav.cum.length - 1];
+  nav.ins = r.ins && r.ins.length ? r.ins : [{ off: r.meters, msg:'Arrive at your destination', man:'ARRIVE' }];
+  nav.spoken = {};
+  map.getSource('truck').setData(line(r.coords));
+}
+function navMarker(p, bearing){
+  if (!nav.marker){
+    const el = document.createElement('div'); el.className = 'navarrow';
+    nav.marker = new maplibregl.Marker({ element:el, rotationAlignment:'map', pitchAlignment:'map' }).setLngLat(p).addTo(map);
+  }
+  nav.marker.setLngLat(p).setRotation(bearing);
+}
+function navCamera(p, bearing, dur){
+  if (!nav.follow) return;
+  const h = map.getContainer().clientHeight;
+  map.easeTo({ center:p, bearing, pitch:60, zoom: walking() ? 18 : 17, duration: dur ?? 900, offset:[0, Math.round(h * 0.22)] });
+}
+function navUpdate(p, gpsHeading, speed){
+  if (!nav.on || nav.busy) return;
+  const pr = project(p);
+  const offLimit = walking() ? 0.035 : 0.06;
+  if (pr.off > offLimit && Date.now() - nav.lastReroute > 12000) { navReroute(p); return; }
+  const bearing = gpsHeading != null && !isNaN(gpsHeading) && (speed || 0) > 1 ? gpsHeading : pr.bearing;
+  nav.bearing = bearing;
+  navMarker(p, bearing); navCamera(p, bearing);
+
+  const progM = pr.km * 1000;
+  let k = nav.ins.findIndex(i => i.off > progM + 8); if (k < 0) k = nav.ins.length - 1;
+  const ins = nav.ins[k], dist = Math.max(0, ins.off - progM);
+  const arrive = /^ARRIVE/.test(ins.man) || k === nav.ins.length - 1;
+  $('navicon').textContent = MAN[ins.man] || '⬆️';
+  $('navdist').textContent = fmtD(dist);
+  $('navmsg').textContent = ins.msg || (arrive ? 'Arrive at your destination' : 'Continue');
+  const nx = nav.ins[k + 1];
+  $('navthen').textContent = nx && nx.off - ins.off < 400 ? 'Then ' + (MAN[nx.man] || '⬆️') + ' ' + (nx.street || lc(nx.msg)) : '';
+
+  // remaining distance / time / arrival clock
+  const remKm = Math.max(0, nav.total - pr.km), remS = remKm / (nav.total / nav.route.secs);
+  $('navEta').textContent = new Date(Date.now() + remS * 1000).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' });
+  $('navrem').textContent = `${hm(remS)} · ${fmtD(remKm * 1000)}`;
+
+  // voice: early warning, then "now"
+  const pre = walking() ? 120 : Math.max(400, (speed || 15) * 30), now = walking() ? 20 : Math.max(60, (speed || 10) * 7);
+  if (arrive && remKm * 1000 < (walking() ? 15 : 40)) {
+    if (!nav.spoken.arrived) { nav.spoken.arrived = 1; speak('You have arrived at your destination.'); toast('🏁 You have arrived', '#3DDC97'); setTimeout(navExit, 6000); }
+    return;
+  }
+  if (dist <= now && !nav.spoken[k + 'n']) { nav.spoken[k + 'n'] = nav.spoken[k + 'p'] = 1; speak(ins.msg || 'Continue'); }
+  else if (dist <= pre && dist > now && !nav.spoken[k + 'p']) { nav.spoken[k + 'p'] = 1; speak('In ' + sayD(dist) + ', ' + lc(ins.msg)); }
+}
+async function navReroute(p){
+  if (nav.busy) return;
+  nav.busy = true; nav.lastReroute = Date.now();
+  $('navmsg').textContent = 'Rerouting…'; speak('Rerouting.');
+  try {
+    const r = await route({ lat:p[1], lon:p[0] }, state.trip.b, truckParams(), true);
+    navLoad(r); nav.demoKm = 0;
+  } catch(e){ toast('Reroute failed: ' + e.message, '#FF5A5A'); }
+  nav.busy = false;
+}
+async function navStart(src){
+  if (!state.trip) return;
+  speak('Starting navigation.');   // said straight from the tap, so phones (iPhone) allow voice for the rest of the trip
+  simStop(true);
+  nav.on = true; nav.src = src; nav.follow = true; nav.demoKm = 0;
+  navLoad(state.trip.truck);
+  document.body.classList.add('nav'); setTimeout(() => map.resize(), 50);
+  try { if (navigator.wakeLock) nav.wake = await navigator.wakeLock.request('screen'); } catch(_){}   // keep the screen on
+  const first = nav.ins.find(i => !/^DEPART/.test(i.man)) || nav.ins[0];
+  const intro = `Starting route to ${state.trip.b.label}. ${hm(nav.route.secs)}. ` + (first ? 'Then ' + lc(first.msg) + '.' : '');
+  const fly = (p, b) => new Promise(res => { map.flyTo({ center:p, zoom: walking() ? 18 : 17, pitch:60, bearing:b, duration:2800,
+    offset:[0, Math.round(map.getContainer().clientHeight * 0.22)] }); map.once('moveend', res); });
+
+  if (src === 'demo') {
+    const p0 = nav.coords[0], b0 = bearingOf(nav.coords[0], nav.coords[Math.min(3, nav.coords.length - 1)]);
+    navMarker(p0, b0); $('navmsg').textContent = 'Starting…';
+    await fly(p0, b0); speak(intro);
+    const kmps = nav.total / nav.route.secs, mult = walking() ? 4 : 3;      // a bit faster than real life so the demo moves
+    nav.demoT = setInterval(() => {
+      if (nav.busy) return;
+      nav.demoKm = Math.min(nav.total, nav.demoKm + kmps * 0.5 * mult);
+      const cum = nav.cum, co = nav.coords; let i = cum.findIndex(d => d >= nav.demoKm); if (i < 1) i = 1;
+      const f = (nav.demoKm - cum[i-1]) / ((cum[i] - cum[i-1]) || 1);
+      navUpdate([co[i-1][0] + f * (co[i][0] - co[i-1][0]), co[i-1][1] + f * (co[i][1] - co[i-1][1])], null, kmps * 1000 * mult);
+    }, 500);
+    return;
+  }
+  // real GPS
+  if (!navigator.geolocation) { toast('This browser has no GPS access.', '#FF5A5A'); navExit(); return; }
+  $('navmsg').textContent = 'Finding your location…';
+  nav.watch = navigator.geolocation.watchPosition(async pos => {
+    const c = pos.coords, p = [c.longitude, c.latitude];
+    if (!nav.lastFix) {                       // first fix: fly in, check we're near the route, announce
+      nav.lastFix = p;
+      const pr = project(p);
+      if (pr.off > 25) { toast(`📱 You are ${(pr.off / 1.609).toFixed(0)} mi from this route. Use "📍 Use my current location" as the start, plan again, then start.`, '#FFC53D'); navExit(); return; }
+      navMarker(p, pr.bearing); await fly(p, pr.bearing); speak(intro);
+    }
+    nav.lastFix = p;
+    navUpdate(p, c.heading, c.speed);
+  }, err => { toast('GPS: ' + (err.code === 1 ? 'location permission denied' : err.message), '#FF5A5A'); }, { enableHighAccuracy:true, maximumAge:1000, timeout:20000 });
+}
+function navExit(){
+  if (!nav.on) return;
+  nav.on = false;
+  if (nav.watch !== null) { navigator.geolocation.clearWatch(nav.watch); nav.watch = null; }
+  clearInterval(nav.demoT); nav.demoT = null; nav.lastFix = null;
+  try { speechSynthesis.cancel(); } catch(_){}
+  if (nav.wake) { nav.wake.release().catch(() => {}); nav.wake = null; }
+  if (nav.marker) { nav.marker.remove(); nav.marker = null; }
+  document.body.classList.remove('nav');
+  setTimeout(() => { map.resize(); map.easeTo({ pitch:0, bearing:0, zoom:13, duration:800 }); }, 50);
+}
+$('navstart').onclick = () => navStart('gps');
+$('navdemo').onclick = () => navStart('demo');
+$('navexit').onclick = navExit;
+$('navvoice').onclick = () => { voiceOn = !voiceOn; $('navvoice').textContent = voiceOn ? '🔊' : '🔇'; if (!voiceOn) try { speechSynthesis.cancel(); } catch(_){} };
+$('navcenter').onclick = () => { nav.follow = true; if (nav.marker) navCamera(nav.marker.getLngLat().toArray(), nav.bearing, 600); };
+map.on('dragstart', () => { if (nav.on) nav.follow = false; });   // finger moves the map: stop following until ◎ is pressed
+document.addEventListener('visibilitychange', async () => {       // the screen lock is released when the tab hides; ask again
+  if (nav.on && document.visibilityState === 'visible' && navigator.wakeLock) { try { nav.wake = await navigator.wakeLock.request('screen'); } catch(_){} }
+});
 
 // ---------- GPS simulation: test while moving ----------
 const sim = { on:false, timer:null, km:0, cum:null, coords:null, total:0, kmps:0, drive:0, marker:null, items:[], warned:new Set(), lastPk:0, busy:false, gpsWatch:null, lastReroute:0 };
