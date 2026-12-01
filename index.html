@@ -1060,8 +1060,14 @@ $('gpsreal').onclick = () => {
     const p = [pos.coords.longitude, pos.coords.latitude];
     if (last) sim.drive = Math.max(0, sim.drive - (pos.timestamp - last) / 1000);
     last = pos.timestamp;
+    const off = distToRouteKm(p, sim.coords);
+    if (off > 25) {   // far away from this trip: don't reroute across the country
+      simStop(false);
+      toast(`📱 You are ${(off / KM_MI).toFixed(0)} mi from this route, so real GPS can't follow it.<br><span style="font-weight:400;font-size:13px">Plan a route that starts near you, or use ▶ Start trip to simulate.</span>`, '#FFC53D');
+      return;
+    }
     placeTruck(p);
-    if (distToRouteKm(p, sim.coords) > 0.15 && Date.now() - sim.lastReroute > 60000) { reroute({ lon:p[0], lat:p[1] }, 'You left the route.'); return; }
+    if (off > 0.15 && Date.now() - sim.lastReroute > 60000) { reroute({ lon:p[0], lat:p[1] }, 'You left the route.'); return; }
     sim.km = alongKm(p); simAlerts(); simRender(p);
   }, err => toast('GPS error: ' + err.message, '#FF5A5A'), { enableHighAccuracy:true, maximumAge:5000 });
 };
