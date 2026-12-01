@@ -56,6 +56,8 @@
   .simbtns button{flex:1;min-width:90px}
   .ahead{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #22345C;font-size:13px}
   .truckpin{width:36px;height:36px;font-size:20px;background:#2F8CFF;border:3px solid #fff}
+  #speedo{position:fixed;bottom:24px;right:70px;z-index:40;background:#14223Fee;border:1px solid #2F8CFF;color:#fff;border-radius:12px;padding:8px 14px;font-size:13px;display:none;text-align:center;box-shadow:0 4px 16px rgba(0,0,0,.5)}
+  #speedo b{font-size:22px;display:block}
 </style>
 </head>
 <body>
@@ -106,6 +108,7 @@
       <h2>3 · Trip</h2>
       <label>From</label>
       <input id="from" type="text" placeholder="e.g. Chicago, IL" autocomplete="off">
+      <button class="link" id="usemyloc">📍 Use my current location</button>
       <div class="sugg" id="from-s"></div>
       <label>To</label>
       <input id="to" type="text" placeholder="e.g. Indianapolis, IN" autocomplete="off">
@@ -199,6 +202,7 @@
     </div>
   </div>
   <div id="toast"></div>
+  <div id="speedo"></div>
   <div id="map">
     <div id="legend">
       <div><span class="sw" style="background:#2F8CFF;width:22px;height:5px"></span>Truck-safe route</div>
@@ -244,6 +248,23 @@ const map = new maplibregl.Map({
   center:[-87.2,40.8], zoom:6
 });
 map.addControl(new maplibregl.NavigationControl(), 'bottom-right');
+
+// ---------- Live location (like Google Maps' blue dot) ----------
+// Click the target button on the map: blue dot + direction arrow, map follows you as you move.
+const geo = new maplibregl.GeolocateControl({
+  positionOptions:{ enableHighAccuracy:true }, trackUserLocation:true, showUserHeading:true, showAccuracyCircle:true,
+  fitBoundsOptions:{ maxZoom:16 }
+});
+map.addControl(geo, 'bottom-right');
+geo.on('geolocate', pos => {
+  const c = pos.coords;
+  state.me = { lat:c.latitude, lon:c.longitude, label:'My location' };
+  const mph = c.speed != null && c.speed >= 0 ? Math.round(c.speed * 2.23694) : null;
+  $('speedo').innerHTML = `<b>${mph !== null ? mph : '–'}</b>mph · ±${Math.round(c.accuracy)} m`;
+  $('speedo').style.display = 'block';
+});
+geo.on('trackuserlocationend', () => { /* user panned away; dot still updates, press the button to follow again */ });
+geo.on('error', e => { $('speedo').style.display = 'none'; status('Live location: ' + (e.code === 1 ? 'permission denied. Allow location for this site in the browser settings.' : (e.message || 'not available')), true); });
 function flowUrl(){
   return `https://api.tomtom.com/traffic/map/4/tile/flow/relative0-dark/{z}/{x}/{y}.png?key=${encodeURIComponent(key())}&tileSize=256`;
 }
@@ -303,6 +324,19 @@ function wireSearch(field){
 }
 wireSearch('from'); wireSearch('to');
 
+$('usemyloc').onclick = () => {
+  if (!navigator.geolocation) { status('This browser has no location access.', true); return; }
+  const useIt = (lat, lon) => {
+    state.from = { lat, lon, label:'My location' };
+    $('from').value = 'My location';
+    status('From is set to your current location. Enter a destination and plan the route.');
+  };
+  if (state.me) { useIt(state.me.lat, state.me.lon); return; }   // live dot already running
+  status('Getting your location…');
+  navigator.geolocation.getCurrentPosition(pos => { useIt(pos.coords.latitude, pos.coords.longitude); geo.trigger(); },
+    err => status('Location: ' + (err.code === 1 ? 'permission denied. Allow location for this site.' : err.message), true),
+    { enableHighAccuracy:true, timeout:15000, maximumAge:30000 });
+};
 $('sample').onclick = () => {
   state.from = { label:'Chicago, IL', lat:41.8781, lon:-87.6298 };
   state.to   = { label:'Indianapolis, IN', lat:39.7684, lon:-86.1581 };
