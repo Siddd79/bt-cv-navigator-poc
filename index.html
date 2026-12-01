@@ -18,7 +18,7 @@
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
   .card h2{font-size:12px;letter-spacing:2px;text-transform:uppercase;color:var(--cyan);margin:0 0 10px;font-weight:600}
   label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px}
-  input[type=text],input[type=number],input[type=password]{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:8px 10px;font:inherit}
+  input[type=text],input[type=number],input[type=password],select{width:100%;background:var(--panel2);border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:8px 10px;font:inherit}
   .row{display:flex;gap:8px}.row>div{flex:1}
   .chk{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:13px;color:var(--ink)}
   button{font:inherit;cursor:pointer;border:none;border-radius:8px;padding:9px 12px;background:var(--panel2);color:var(--ink)}
@@ -51,6 +51,11 @@
   #mode{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:var(--cyan);color:#0A1428;font-weight:700;padding:8px 14px;border-radius:20px;display:none;z-index:2}
   .maplibregl-popup-content{background:var(--panel);color:var(--ink);border-radius:10px}
   .maplibregl-popup-tip{border-top-color:var(--panel)!important}
+  #toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:50;background:#14223F;border:2px solid #FFC53D;color:#fff;padding:12px 18px;border-radius:12px;font-weight:600;font-size:15px;box-shadow:0 6px 24px rgba(0,0,0,.6);display:none;max-width:90vw;text-align:center}
+  .simbtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .simbtns button{flex:1;min-width:90px}
+  .ahead{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #22345C;font-size:13px}
+  .truckpin{width:36px;height:36px;font-size:20px;background:#2F8CFF;border:3px solid #fff}
 </style>
 </head>
 <body>
@@ -127,6 +132,23 @@
       <div class="note" style="margin-top:6px">In the full app, only drivers who have GPS-visited this site can edit, and higher-ranked editors review changes.</div>
     </div>
 
+    <div class="card" id="simcard" style="display:none;border-color:#3DDC97">
+      <h2>🚚 Test while moving (GPS simulation)</h2>
+      <div class="note">A truck drives along the route like a fake GPS, so we can test the app without a real truck.</div>
+      <div class="row" style="margin-top:8px">
+        <div><label>Simulation speed</label>
+          <select id="simspeed"><option value="1">1× real time</option><option value="10">10× faster</option><option value="60" selected>60× (1 min = 1 h)</option><option value="300">300× (demo)</option></select></div>
+        <div style="display:flex;align-items:flex-end"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="simfollow" checked style="width:auto"> Map follows truck</label></div>
+      </div>
+      <div class="simbtns">
+        <button class="primary" id="simstart">▶ Start trip</button>
+        <button id="simstop">⏹ Stop</button>
+        <button id="simoff">↪ Go off route</button>
+      </div>
+      <div class="simbtns"><button id="gpsreal">📱 Use my real GPS (phone)</button></div>
+      <div id="simout" style="margin-top:10px"></div>
+    </div>
+
     <div class="card" id="hoscard" style="display:none;border-color:#2F8CFF">
       <h2>⏱️ Navigation adviser (hours of service)</h2>
       <div id="hos"></div>
@@ -176,6 +198,7 @@
       <div id="reps" style="margin-top:8px"></div>
     </div>
   </div>
+  <div id="toast"></div>
   <div id="map">
     <div id="legend">
       <div><span class="sw" style="background:#2F8CFF;width:22px;height:5px"></span>Truck-safe route</div>
@@ -342,6 +365,7 @@ $('go').onclick = async () => {
   // clear the previous trip
   map.getSource('truck').setData(line([])); map.getSource('car').setData(line([]));
   $('rescard').style.display = 'none'; $('wxcard').style.display = 'none'; $('inccard').style.display = 'none'; $('tscard').style.display = 'none';
+  simStop(true); state.trip = null; $('simcard').style.display = 'none'; state.brItems = []; state.incItems = [];
   state.routeCoords = null; clearPois(); clearBridges(); clearParking(); clearHos(); $('hoscard').style.display = 'none'; $('faccard').style.display = 'none'; $('brcard').style.display = 'none'; $('pkcard').style.display = 'none';
   try {
     const a = await resolve('from'), bAddr = await resolve('to');
@@ -356,7 +380,7 @@ $('go').onclick = async () => {
       throw new Error('Both routes failed. Truck: ' + tr.reason.message + ' · Car: ' + cr.reason.message);
     }
     if (car) map.getSource('car').setData(line(car.coords));
-    if (truck) { map.getSource('truck').setData(line(truck.coords)); state.routeCoords = truck.coords; }
+    if (truck) { map.getSource('truck').setData(line(truck.coords)); state.routeCoords = truck.coords; state.trip = { a, b, truck }; }
     const all = (truck ? truck.coords : []).concat(car ? car.coords : []);
     map.fitBounds(all.reduce((bd, c) => bd.extend(c), new maplibregl.LngLatBounds(all[0], all[0])), { padding:60, duration:900 });
 
@@ -386,6 +410,7 @@ $('go').onclick = async () => {
       const hosReady = Promise.all([ parking(truck.coords), truckStops(truck.coords) ]).then(() => hosAdviser(truck, b.label));
       await Promise.all([ hosReady, bridges(truck.coords, car ? car.coords : null), weather(truck.coords), incidents(truck.coords) ]);
     }
+    if (truck) { $('simcard').style.display = 'block'; $('simout').innerHTML = '<div class="note">Press ▶ Start trip to drive this route.</div>'; }
     status('Done.');
   } catch(e){ status(e.message, true); }
   $('go').disabled = false;
@@ -462,6 +487,9 @@ async function incidents(coords){
     return pts.some((c, k) => k % step === 0 && distToRouteKm(c, coords) <= ON_ROUTE_KM);
   });
   const list = onRoute.sort((a, b) => (b.properties.delay || 0) - (a.properties.delay || 0)).slice(0, 25);
+  state.incItems = list.map(i => { const p = i.properties, d = INC[p.iconCategory] || ['❗','Incident','#FF8A3D'];
+    const c = i.geometry.type === 'Point' ? i.geometry.coordinates : i.geometry.coordinates[0];
+    return { lon:c[0], lat:c[1], kind:d[0], col:d[2], name:(p.events && p.events[0] && p.events[0].description) || d[1], info:p.delay ? 'Delay ' + hm(p.delay) : '' }; });
   list.forEach(i => {
     const p = i.properties, d = INC[p.iconCategory] || ['❗','Incident','#FF8A3D'];
     const c = i.geometry.type === 'Point' ? i.geometry.coordinates : i.geometry.coordinates[0];
@@ -590,6 +618,8 @@ async function bridges(truckCoords, carCoords){
     bridgeMarkers.push(m);
     items.push({ clr, level, col, onT, onC, facility, feature, c, m });
   });
+  state.brItems = items.filter(x => x.onT && x.level !== 'green').map(x => ({ lon:x.c[0], lat:x.c[1], kind:'🌉', col:x.col,
+    name: (x.level === 'red' ? 'LOW BRIDGE ' : 'Tight bridge ') + ftin(x.clr), info: x.level === 'red' ? 'Lower than your truck' : 'Less than 1 ft to spare', danger: x.level === 'red' }));
   items.sort((a, b) => a.clr - b.clr);
   window.btcvBridge = i => { const it = items[i]; if (!it) return; map.flyTo({ center:it.c, zoom:15, duration:900 }); if (!it.m.getPopup().isOpen()) it.m.togglePopup(); };
 
@@ -906,6 +936,135 @@ function renderReports(){
   }).join('') : '<div class="note">No active reports.</div>';
 }
 setInterval(renderReports, 1000);
+
+// ---------- GPS simulation: test while moving ----------
+const sim = { on:false, timer:null, km:0, cum:null, coords:null, total:0, kmps:0, drive:0, marker:null, items:[], warned:new Set(), lastPk:0, busy:false, gpsWatch:null, lastReroute:0 };
+const KM_MI = 1.609344;
+let toastT = null;
+function toast(msg, col){ const t = $('toast'); t.innerHTML = msg; t.style.borderColor = col || '#FFC53D'; t.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => t.style.display = 'none', 4500); }
+function simLoad(coords, secs){
+  sim.coords = coords; sim.cum = cumKm(coords); sim.total = sim.cum[sim.cum.length - 1]; sim.kmps = sim.total / secs; sim.km = 0;
+  simIndexItems();
+}
+// km along the route of the point closest to c
+function alongKm(c){
+  let bi = 0, bd = Infinity; const co = sim.coords;
+  for (let i = 0; i < co.length; i++){ const d = (co[i][0]-c[0])**2 + (co[i][1]-c[1])**2; if (d < bd){ bd = d; bi = i; } }
+  return sim.cum[bi];
+}
+function simIndexItems(){
+  const reps = loadReps().map(r => ({ lon:r.lon, lat:r.lat, kind:TYPES[r.type].icon, col:TYPES[r.type].color, name:'Driver report: ' + TYPES[r.type].label, info:'' }));
+  const all = [].concat(state.brItems || [], state.incItems || [], state.pkStops || [], state.tsStops || [], reps)
+    .filter(x => distToRouteKm([x.lon, x.lat], sim.coords) <= 1.5);
+  sim.items = all.map(x => ({ ...x, at: alongKm([x.lon, x.lat]) })).sort((a, b) => a.at - b.at);
+}
+function posAt(km){
+  const cum = sim.cum, co = sim.coords;
+  let i = cum.findIndex(d => d >= km); if (i < 1) i = km <= 0 ? 1 : co.length - 1;
+  const f = Math.max(0, Math.min(1, (km - cum[i-1]) / ((cum[i] - cum[i-1]) || 1)));
+  return [co[i-1][0] + f * (co[i][0] - co[i-1][0]), co[i-1][1] + f * (co[i][1] - co[i-1][1])];
+}
+function placeTruck(p){
+  if (!sim.marker){ const el = document.createElement('div'); el.className = 'pin truckpin'; el.textContent = '🚚'; sim.marker = new maplibregl.Marker({ element:el }).setLngLat(p).addTo(map); }
+  else sim.marker.setLngLat(p);
+  if ($('simfollow').checked) map.easeTo({ center:p, zoom:Math.max(map.getZoom(), 11), duration:400 });
+}
+function simRender(p){
+  const leftKm = Math.max(0, sim.total - sim.km), leftS = leftKm / sim.kmps;
+  const dcol = sim.drive < 1800 ? '#FF5A5A' : sim.drive < 3600 ? '#FFC53D' : '#3DDC97';
+  const ahead = sim.items.filter(x => x.at >= sim.km - 0.05 && x.at - sim.km <= 16).slice(0, 6);
+  $('simout').innerHTML = `
+    <div class="big">${sim.on ? '🟢 Driving' : '⏸ Paused'} · ${mi(leftKm * 1000)} left · ${hm(leftS)}</div>
+    <div class="note">Driven ${mi(sim.km * 1000)} of ${mi(sim.total * 1000)}</div>
+    <div style="margin-top:6px">Driving hours left today: <b style="color:${dcol}">${sim.drive > 0 ? hm(sim.drive) : 'none'}</b></div>
+    <div class="note" style="margin:10px 0 2px">Ahead in the next 10 mi</div>
+    ${ahead.length ? ahead.map(x => `<div class="ahead"><span>${x.kind} <b style="color:${x.col}">${x.name}</b>${x.info ? '<br><span class="note">' + x.info + '</span>' : ''}</span><span style="white-space:nowrap">${((x.at - sim.km) / KM_MI).toFixed(1)} mi</span></div>`).join('')
+      : '<div class="note">Nothing reported ahead.</div>'}`;
+}
+function simAlerts(){
+  sim.items.forEach((x, k) => {
+    const d = x.at - sim.km, id = k + '|' + x.at.toFixed(2);
+    if (d >= 0 && d <= 3.2 && !sim.warned.has(id)) {          // within 2 miles
+      sim.warned.add(id);
+      toast(`${x.kind} ${x.name} in ${(d / KM_MI).toFixed(1)} mi${x.info ? '<br><span style="font-weight:400;font-size:13px">' + x.info + '</span>' : ''}`, x.danger ? '#FF5A5A' : x.col);
+    }
+  });
+}
+function simTick(){
+  if (sim.busy) return;
+  const simSecs = 0.5 * (+$('simspeed').value || 60);
+  sim.km = Math.min(sim.total, sim.km + simSecs * sim.kmps);
+  sim.drive = Math.max(0, sim.drive - simSecs);
+  const p = posAt(sim.km);
+  placeTruck(p); simAlerts(); simRender(p);
+  // live parking refresh every 5 real minutes while driving
+  if ($('lyr-pk').checked && Date.now() - sim.lastPk > 300000) { sim.lastPk = Date.now(); parking(sim.coords).then(simIndexItems); }
+  if (sim.km >= sim.total) { simPause(); toast('🏁 Arrived at ' + state.trip.b.label, '#3DDC97'); $('simout').insertAdjacentHTML('afterbegin', '<div class="big ok">🏁 Arrived</div>'); return; }
+  if (sim.drive <= 0) { simPause(); toast('⛔ Driving hours used up. Stop at the next safe parking (HOS rule).', '#FF5A5A'); }
+}
+function simPause(){ sim.on = false; clearInterval(sim.timer); sim.timer = null; $('simstart').textContent = '▶ Resume'; if (sim.coords) simRender(posAt(sim.km)); }
+function simStop(silent){
+  simPause(); if (sim.gpsWatch !== null) { navigator.geolocation.clearWatch(sim.gpsWatch); sim.gpsWatch = null; $('gpsreal').textContent = '📱 Use my real GPS (phone)'; }
+  if (sim.marker) { sim.marker.remove(); sim.marker = null; }
+  sim.coords = null; sim.warned = new Set(); $('simstart').textContent = '▶ Start trip';
+  if (!silent && state.trip) { map.getSource('truck').setData(line(state.trip.truck.coords)); $('simout').innerHTML = '<div class="note">Stopped. Press ▶ Start trip to drive again.</div>'; }
+}
+$('simstart').onclick = () => {
+  if (!state.trip) return;
+  if (sim.on) { simPause(); return; }
+  if (!sim.coords) {
+    simLoad(state.trip.truck.coords, state.trip.truck.secs);
+    sim.drive = ((+$('hosh').value || 0) * 60 + (+$('hosm').value || 0)) * 60;
+    sim.warned = new Set(); sim.lastPk = Date.now();
+    if ($('simfollow').checked) map.easeTo({ center:sim.coords[0], zoom:12, duration:600 });
+  }
+  sim.on = true; $('simstart').textContent = '⏸ Pause';
+  sim.timer = setInterval(simTick, 500);
+};
+$('simstop').onclick = () => simStop(false);
+
+// Off route: move the truck ~400 m off the line, then ask TomTom for a new truck route from there
+async function reroute(from, why){
+  if (sim.busy || !state.trip) return;
+  sim.busy = true; const was = sim.on; simPause();
+  toast('↪ ' + why + ' Recalculating truck-safe route…', '#5CD3FF');
+  try {
+    const nr = await route(from, state.trip.b, truckParams());
+    map.getSource('truck').setData(line(nr.coords));
+    const driven = sim.drive;
+    simLoad(nr.coords, nr.secs); sim.drive = driven; sim.warned = new Set();
+    toast('✅ New route: ' + mi(nr.meters) + ' · ' + hm(nr.secs), '#3DDC97');
+  } catch(e){ toast('Reroute failed: ' + e.message, '#FF5A5A'); }
+  sim.busy = false; sim.lastReroute = Date.now();
+  if (was) $('simstart').onclick(); else if (sim.coords) simRender(posAt(sim.km));
+}
+$('simoff').onclick = () => {
+  if (!sim.coords) { toast('Press ▶ Start trip first.'); return; }
+  const p = posAt(sim.km), q = posAt(Math.min(sim.total, sim.km + 0.3));
+  const dx = q[0] - p[0], dy = q[1] - p[1], n = Math.hypot(dx, dy) || 1;
+  const off = [p[0] - dy / n * 0.005, p[1] + dx / n * 0.004];   // about 400 m to the side
+  placeTruck(off);
+  reroute({ lon:off[0], lat:off[1] }, 'You left the route.');
+};
+
+// Real GPS (open the hosted link on a phone): same panel, real position
+$('gpsreal').onclick = () => {
+  if (!state.trip) return;
+  if (sim.gpsWatch !== null) { simStop(false); return; }
+  if (!navigator.geolocation) { toast('This browser has no GPS access.', '#FF5A5A'); return; }
+  simPause(); simLoad(state.trip.truck.coords, state.trip.truck.secs);
+  sim.drive = ((+$('hosh').value || 0) * 60 + (+$('hosm').value || 0)) * 60;
+  $('gpsreal').textContent = '⏹ Stop real GPS';
+  let last = null;
+  sim.gpsWatch = navigator.geolocation.watchPosition(pos => {
+    const p = [pos.coords.longitude, pos.coords.latitude];
+    if (last) sim.drive = Math.max(0, sim.drive - (pos.timestamp - last) / 1000);
+    last = pos.timestamp;
+    placeTruck(p);
+    if (distToRouteKm(p, sim.coords) > 0.15 && Date.now() - sim.lastReroute > 60000) { reroute({ lon:p[0], lat:p[1] }, 'You left the route.'); return; }
+    sim.km = alongKm(p); simAlerts(); simRender(p);
+  }, err => toast('GPS error: ' + err.message, '#FF5A5A'), { enableHighAccuracy:true, maximumAge:5000 });
+};
 })();
 </script>
 </body>
