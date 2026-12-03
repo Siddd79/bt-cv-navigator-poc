@@ -239,6 +239,13 @@
       <div class="note">Source: US National Weather Service (api.weather.gov)</div>
     </div>
 
+    <div class="card" id="usecard">
+      <h2>📊 API usage + cost tracker</h2>
+      <div id="usage"></div>
+      <div class="row" style="margin-top:8px"><button id="usereset" style="flex:1">Reset counters</button></div>
+      <div class="note" style="margin-top:6px">Counts every request this browser makes, even to free APIs, and estimates what it would cost on pay-as-you-go. Saved in this browser only; the real product would log usage on the server for all users.</div>
+    </div>
+
     <div class="card">
       <h2>4 · Driver reports</h2>
       <div class="note" style="margin-bottom:8px">Pick a type, then click the map. Every report expires on its own timer; drivers confirm or dismiss it.</div>
@@ -298,6 +305,68 @@ const map = new maplibregl.Map({
   center:[-87.2,40.8], zoom:6
 });
 map.addControl(new maplibregl.NavigationControl(), 'bottom-right');
+
+// ---------- API usage + cost tracker ----------
+// Free amounts are TomTom's monthly free allowance; prices are approximate pay-as-you-go rates per 1,000 requests (check the TomTom dashboard).
+const API_CATS = {
+  tiles:     { label:'TomTom map tiles',        free:'200K / month', per1k:0.08 },
+  traffic_t: { label:'TomTom traffic tiles',    free:'200K / month', per1k:0.08 },
+  routing:   { label:'TomTom routing',          free:'20K / month',  per1k:0.75 },
+  search:    { label:'TomTom search / places',  free:'2.5K–20K / month', per1k:2.50 },
+  incidents: { label:'TomTom traffic incidents',free:'2.5K / month', per1k:null },
+  bridges:   { label:'Bridge data (NBI)',       free:'Free',         per1k:0 },
+  parking:   { label:'Truck parking (TPIMS)',   free:'Free',         per1k:0 },
+  weather:   { label:'Weather (NWS)',           free:'Free',         per1k:0 },
+  ai:        { label:'AI advice (LLM)',         free:'Paid only',    per1k:null },
+  voice:     { label:'Voice (Web Speech, on phone)', free:'Free, no API', per1k:0 }
+};
+const USE_KEY = 'btcv_usage';
+let usage = (() => { try { return JSON.parse(localStorage.getItem(USE_KEY)) || {}; } catch(_){ return {}; } })();
+if (!usage.since) usage.since = Date.now();
+function apiCat(u){
+  u = String(u);
+  if (/api\.tomtom\.com\/traffic\/map\//.test(u)) return 'traffic_t';
+  if (/api\.tomtom\.com\/map\//.test(u)) return 'tiles';
+  if (/api\.tomtom\.com\/routing\//.test(u)) return 'routing';
+  if (/api\.tomtom\.com\/search\//.test(u)) return 'search';
+  if (/api\.tomtom\.com\/traffic\/services\//.test(u)) return 'incidents';
+  if (/arcgis\.com|geo\.dot\.gov/.test(u)) return 'bridges';
+  if (/\/api\/proxy|\/proxy\?url=|travelmidwest|trafficwise|trimarc|iris\.dot|webhop/.test(u)) return 'parking';
+  if (/api\.weather\.gov/.test(u)) return 'weather';
+  if (/\/api\/ai/.test(u)) return 'ai';
+  return null;
+}
+let useSaveT = null;
+function countApi(cat){
+  if (!cat) return;
+  usage[cat] = (usage[cat] || 0) + 1;
+  clearTimeout(useSaveT); useSaveT = setTimeout(() => { try { localStorage.setItem(USE_KEY, JSON.stringify(usage)); } catch(_){} renderUsage(); }, 400);
+}
+// count every fetch the app makes (map tiles are counted separately below)
+const _fetch = window.fetch.bind(window);
+window.fetch = (input, init) => {
+  const u = typeof input === 'string' ? input : (input && input.url) || '';
+  const c = apiCat(u); if (c && c !== 'tiles' && c !== 'traffic_t') countApi(c);
+  return _fetch(input, init);
+};
+// count map tiles: every tile the map starts loading
+map.on('dataloading', e => {
+  if (e.dataType === 'source' && e.tile && e.source && e.source.tiles) countApi(apiCat(e.source.tiles[0]));
+});
+function renderUsage(){
+  if (!$('usage')) return;
+  let total = 0, rows = '';
+  Object.entries(API_CATS).forEach(([k, c]) => {
+    const n = usage[k] || 0; if (!n && c.per1k === 0 && k !== 'voice') return;
+    const cost = c.per1k ? n / 1000 * c.per1k : 0; total += cost;
+    rows += `<div class="near"><span>${c.label}<br><span class="note">${c.free}</span></span>
+      <span style="text-align:right"><b>${k === 'voice' ? (usage.voice || 0) + ' phrases' : n.toLocaleString()}</b><br><span class="note">${c.per1k == null ? (n ? (k === 'ai' ? 'paid' : 'price: see dashboard') : '') : c.per1k === 0 ? '$0' : '~$' + cost.toFixed(3)}</span></span></div>`;
+  });
+  $('usage').innerHTML = rows + `<div class="near" style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><b>Estimated cost if paid</b><b>~$${total.toFixed(2)}</b></div>
+    <div class="note">Since ${new Date(usage.since).toLocaleString([], { dateStyle:'medium', timeStyle:'short' })} · currently $0 (inside free tiers)</div>`;
+}
+$('usereset').onclick = () => { usage = { since:Date.now() }; try { localStorage.setItem(USE_KEY, JSON.stringify(usage)); } catch(_){} renderUsage(); };
+renderUsage();
 
 // ---------- Live location (like Google Maps' blue dot) ----------
 // Click the target button on the map: blue dot + direction arrow, map follows you as you move.
@@ -1125,6 +1194,7 @@ const lc = t => t ? t.charAt(0).toLowerCase() + t.slice(1) : t;
 let voiceOn = true;
 function speak(t){
   if (!voiceOn || !window.speechSynthesis) return;
+  countApi('voice');
   try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(t); u.lang = 'en-US'; u.rate = 1; speechSynthesis.speak(u); } catch(_){}
 }
 function bearingOf(a, b){
