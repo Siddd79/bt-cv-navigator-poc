@@ -224,7 +224,7 @@
       <div id="brk"></div>
       <button id="askai" style="width:100%;margin-top:10px;background:#6C5CE7;color:#fff;font-weight:600">🤖 Ask AI for break advice</button>
       <div id="aiout"></div>
-      <div class="note" style="margin-top:8px">Break times follow US hours-of-service rules. Nearby places: TomTom Nearby Search (free tier), within 5 km of each stop.</div>
+      <div class="note" style="margin-top:8px">AI: Google Gemini (free tier). Break times follow US hours-of-service rules. Nearby places: TomTom Nearby Search (free tier), within 5 km of each stop.</div>
     </div>
 
     <div class="card" id="tscard" style="display:none">
@@ -317,7 +317,7 @@ const API_CATS = {
   bridges:   { label:'Bridge data (NBI)',       free:'Free',         per1k:0 },
   parking:   { label:'Truck parking (TPIMS)',   free:'Free',         per1k:0 },
   weather:   { label:'Weather (NWS)',           free:'Free',         per1k:0 },
-  ai:        { label:'AI advice (LLM)',         free:'Paid only',    per1k:null },
+  ai:        { label:'AI advice (Gemini)',      free:'Free tier',    per1k:0 },
   voice:     { label:'Voice (Web Speech, on phone)', free:'Free, no API', per1k:0 }
 };
 const USE_KEY = 'btcv_usage';
@@ -1025,9 +1025,9 @@ $('askai').onclick = async () => {
   try {
     const r = await fetch('/api/ai', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(data) });
     const j = await r.json().catch(() => ({}));
-    if (j.error === 'not_configured') { $('aiout').innerHTML = '<div class="aibox">🤖 AI is not connected yet. To turn it on, add an <b>ANTHROPIC_API_KEY</b> in Vercel (paid API, very low cost per question). Until then, the break plan above is worked out by the app\'s own rules.</div>'; return; }
+    if (j.error === 'not_configured') { $('aiout').innerHTML = '<div class="aibox">🤖 AI is not connected yet. To turn it on for free, add a <b>GEMINI_API_KEY</b> (Google Gemini free tier, from aistudio.google.com) in Vercel. Until then, the break plan above is worked out by the app\'s own rules.</div>'; return; }
     if (!r.ok || !j.text) throw new Error(j.error || 'HTTP ' + r.status);
-    $('aiout').innerHTML = '<div class="aibox">🤖 ' + j.text.replace(/</g, '&lt;') + '</div>';
+    $('aiout').innerHTML = '<div class="aibox">🤖 ' + j.text.replace(/</g, '&lt;') + '<div class="note" style="margin-top:6px">Answer by ' + (j.model || 'AI') + ' (Google Gemini free tier) · check before relying on it</div></div>';
   } catch(e){ $('aiout').innerHTML = '<div class="aibox">🤖 AI not available here (' + e.message + '). Open the hosted link to use it.</div>'; }
 };
 
