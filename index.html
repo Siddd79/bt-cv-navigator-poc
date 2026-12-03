@@ -85,6 +85,11 @@
   .navarrow{width:0;height:0;border-left:16px solid transparent;border-right:16px solid transparent;border-bottom:34px solid #2F8CFF;filter:drop-shadow(0 0 3px #fff) drop-shadow(0 2px 6px rgba(0,0,0,.6))}
   #navbtns button{margin-top:8px}
   button.go2{background:#0F9D58;color:#fff;font-weight:700;width:100%;padding:13px;font-size:16px}
+  .truckicon{width:30px;height:54px;filter:drop-shadow(0 0 2px #fff) drop-shadow(0 3px 6px rgba(0,0,0,.6))}
+  .bk{padding:10px 0;border-bottom:1px solid var(--line)}
+  .bk:last-child{border-bottom:none}
+  .near{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:2px 0}
+  .aibox{margin-top:10px;padding:10px;border-radius:8px;background:#0F1C36;border:1px solid #6C5CE7;font-size:13px;white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -212,6 +217,14 @@
       <h2>Traffic incidents on route</h2>
       <div id="inc"></div>
       <div class="note">Only incidents within 300 m of the truck route · Source: TomTom Traffic API (free tier)</div>
+    </div>
+
+    <div class="card" id="brkcard" style="display:none;border-color:#6C5CE7">
+      <h2>🧠 Break planner + nearby places</h2>
+      <div id="brk"></div>
+      <button id="askai" style="width:100%;margin-top:10px;background:#6C5CE7;color:#fff;font-weight:600">🤖 Ask AI for break advice</button>
+      <div id="aiout"></div>
+      <div class="note" style="margin-top:8px">Break times follow US hours-of-service rules. Nearby places: TomTom Nearby Search (free tier), within 5 km of each stop.</div>
     </div>
 
     <div class="card" id="tscard" style="display:none">
@@ -446,7 +459,7 @@ $('go').onclick = async () => {
   $('rescard').style.display = 'none'; $('wxcard').style.display = 'none'; $('inccard').style.display = 'none'; $('tscard').style.display = 'none';
   if (typeof navExit === 'function' && nav.on) navExit(); $('navbtns').style.display = 'none';
   simStop(true); state.trip = null; $('simcard').style.display = 'none'; state.brItems = []; state.incItems = [];
-  state.routeCoords = null; clearPois(); clearBridges(); clearParking(); clearHos(); $('hoscard').style.display = 'none'; $('faccard').style.display = 'none'; $('brcard').style.display = 'none'; $('pkcard').style.display = 'none';
+  state.routeCoords = null; clearPois(); $('brkcard').style.display = 'none'; $('aiout').innerHTML = ''; clearBridges(); clearParking(); clearHos(); $('hoscard').style.display = 'none'; $('faccard').style.display = 'none'; $('brcard').style.display = 'none'; $('pkcard').style.display = 'none';
   try {
     const a = await resolve('from'), bAddr = await resolve('to');
     const b = facilityDestination(bAddr);
@@ -487,7 +500,7 @@ $('go').onclick = async () => {
     if (truck) {
       status('Routes ready. Checking weather, traffic incidents and truck stops…');
       status('Routes ready. Checking bridges, weather, traffic incidents and truck stops…');
-      const hosReady = Promise.all([ parking(truck.coords), truckStops(truck.coords) ]).then(() => hosAdviser(truck, b.label));
+      const hosReady = Promise.all([ parking(truck.coords), truckStops(truck.coords) ]).then(() => hosAdviser(truck, b.label)).then(() => breakPlanner(truck, b.label));
       await Promise.all([ hosReady, bridges(truck.coords, car ? car.coords : null), weather(truck.coords), incidents(truck.coords) ]);
     }
     if (truck) $('navbtns').style.display = 'block';
@@ -869,6 +882,86 @@ function hosAdviser(truck, destLabel){
 }
 
 
+
+// ---------- Break planner: where to stop, and what is nearby ----------
+const NEAR = [
+  { id:'food',   icon:'🍽️', label:'Food',          cat:'7315', col:'#FFC53D' },
+  { id:'repair', icon:'🔧', label:'Truck / auto repair', cat:'7310', col:'#5CD3FF' },
+  { id:'fuel',   icon:'⛽', label:'Fuel',           cat:'7311', col:'#3DDC97' }
+];
+async function nearby(lat, lon, cat){
+  const u = `https://api.tomtom.com/search/2/nearbySearch/.json?key=${encodeURIComponent(key())}&lat=${lat}&lon=${lon}&radius=5000&categorySet=${cat}&limit=4`;
+  const r = await fetch(u); if (!r.ok) throw new Error('HTTP ' + r.status);
+  return ((await r.json()).results || []).map(x => ({ name:(x.poi && x.poi.name) || 'Place', dist:x.dist || 0, lat:x.position.lat, lon:x.position.lon,
+    phone:(x.poi && x.poi.phone) || '', addr:(x.address && x.address.freeformAddress) || '' }));
+}
+function pointAt(coords, cum, km){
+  let i = cum.findIndex(d => d >= km); if (i < 1) i = Math.max(1, cum.length - 1);
+  const f = Math.max(0, Math.min(1, (km - cum[i-1]) / ((cum[i] - cum[i-1]) || 1)));
+  return [coords[i-1][0] + f * (coords[i][0] - coords[i-1][0]), coords[i-1][1] + f * (coords[i][1] - coords[i-1][1])];
+}
+state.breaks = [];
+async function breakPlanner(truck, destLabel){
+  const left = ((+$('hosh').value || 0) * 60 + (+$('hosm').value || 0)) * 60;
+  const coords = truck.coords, cum = cumKm(coords), total = cum[cum.length - 1], kps = total / truck.secs;
+  const along = c => { let bi = 0, bd = Infinity; for (let k = 0; k < coords.length; k += 2){ const d = (coords[k][0]-c[0])**2 + (coords[k][1]-c[1])**2; if (d < bd){ bd = d; bi = k; } } return cum[bi]; };
+  const cands = (state.pkStops || []).concat(state.tsStops || []).map(x => ({ ...x, km: along([x.lon, x.lat]) }));
+  // best real stop at or before a target distance (the latest one within 40 km before it), else the point on the route
+  const pick = (targetKm, why) => {
+    const c = cands.filter(x => x.km <= targetKm && x.km >= targetKm - 40).sort((a, b) => b.km - a.km)[0];
+    if (c) return { name:c.name, lat:c.lat, lon:c.lon, km:c.km, info:c.info || '', kind:c.kind, why };
+    const p = pointAt(coords, cum, targetKm); return { name:'Point on route', lat:p[1], lon:p[0], km:targetKm, info:'', kind:'📍', why };
+  };
+  const breaks = [];
+  const driveToday = Math.min(left, truck.secs);
+  if (driveToday > 8 * 3600) breaks.push({ type:'☕ 30-minute break (required)', ...pick(8 * 3600 * kps, 'HOS rule: a 30-minute break is required after 8 hours of driving.') });
+  if (left < truck.secs) breaks.push({ type:'🛌 Overnight rest (10 hours)', ...pick(left * kps, `Your ${hm(left)} of driving time runs out here; this is the last stop before that.`) });
+  else if (truck.secs > 3 * 3600 && !breaks.length) breaks.push({ type:'☕ Suggested stretch break', ...pick(total / 2, 'Long drive: a short break around halfway keeps the driver alert (not required by law).') });
+
+  if (!breaks.length) {
+    $('brk').innerHTML = `<div class="note">Short trip (${hm(truck.secs)}): no break needed. Arrive ${clock(truck.secs)}.</div>`;
+    $('brkcard').style.display = 'block'; state.breaks = []; return;
+  }
+  $('brk').innerHTML = '<div class="note">Finding food, repair and fuel near each stop…</div>'; $('brkcard').style.display = 'block';
+  for (const b of breaks) {
+    b.eta = b.km / kps; b.near = {};
+    await Promise.all(NEAR.map(async n => { try { b.near[n.id] = await nearby(b.lat, b.lon, n.cat); } catch(_){ b.near[n.id] = null; } }));
+    NEAR.forEach(n => (b.near[n.id] || []).slice(0, 2).forEach(x => poiMarker(x.lon, x.lat, n.icon, n.col,
+      `<b>${n.icon} ${x.name}</b><br><span style="font-size:12px">${x.addr}${x.phone ? '<br>📞 ' + x.phone : ''}<br>${(x.dist / 1609.344).toFixed(1)} mi from the ${b.type.includes('Overnight') ? 'rest stop' : 'break stop'}</span>`)));
+  }
+  state.breaks = breaks;
+  window.btcvBreak = k => { const b = breaks[k]; if (b) map.flyTo({ center:[b.lon, b.lat], zoom:13, duration:900 }); };
+  $('brk').innerHTML = breaks.map((b, k) => `
+    <div class="bk">
+      <div style="cursor:pointer" onclick="btcvBreak(${k})"><b>${b.type}</b><br>
+        <span>${b.kind} ${b.name}</span> <span class="note">· ${mi(b.km * 1000)} in · around ${clock(b.eta)}${b.info ? ' · ' + b.info : ''}</span></div>
+      <div class="note" style="margin:4px 0 6px">Why: ${b.why}</div>
+      ${NEAR.map(n => { const l = b.near[n.id];
+        return `<div class="near"><span>${n.icon} <b>${n.label}</b>: ${l == null ? '<span class="warn">not available</span>' : l.length ? l.slice(0, 2).map(x => x.name).join(', ') : '<span class="note">none within 3 mi</span>'}</span>
+          <span class="note">${l && l.length ? (l[0].dist / 1609.344).toFixed(1) + ' mi' : ''}</span></div>`; }).join('')}
+    </div>`).join('');
+}
+// Ask an AI model to explain the plan in plain words (needs ANTHROPIC_API_KEY set in Vercel)
+$('askai').onclick = async () => {
+  if (!state.trip) return;
+  const t = state.trip.truck, left = ((+$('hosh').value || 0) * 60 + (+$('hosm').value || 0)) * 60;
+  const data = {
+    from: state.trip.a.label, to: state.trip.b.label, miles: +(t.meters / 1609.344).toFixed(1), driveTime: hm(t.secs), drivingHoursLeft: hm(left),
+    truck: { height:`${$('hft').value}'${$('hin').value}"`, weightLb:+$('wt').value, lengthFt:+$('len').value, hazmat:$('haz').checked },
+    plannedStops: (state.breaks || []).map(b => ({ type:b.type, place:b.name, milesIn:+(b.km / 1.609344).toFixed(1), at:clock(b.eta),
+      food:(b.near.food || []).slice(0, 3).map(x => x.name), repair:(b.near.repair || []).slice(0, 3).map(x => x.name), fuel:(b.near.fuel || []).slice(0, 3).map(x => x.name) })),
+    otherStopsOnRoute: (state.tsStops || []).slice(0, 10).map(x => x.name), parkingOnRoute: (state.pkStops || []).slice(0, 10).map(x => x.name + ' (' + (x.info || '') + ')')
+  };
+  $('aiout').innerHTML = '<div class="aibox">🤖 Thinking…</div>';
+  try {
+    const r = await fetch('/api/ai', { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(data) });
+    const j = await r.json().catch(() => ({}));
+    if (j.error === 'not_configured') { $('aiout').innerHTML = '<div class="aibox">🤖 AI is not connected yet. To turn it on, add an <b>ANTHROPIC_API_KEY</b> in Vercel (paid API, very low cost per question). Until then, the break plan above is worked out by the app\'s own rules.</div>'; return; }
+    if (!r.ok || !j.text) throw new Error(j.error || 'HTTP ' + r.status);
+    $('aiout').innerHTML = '<div class="aibox">🤖 ' + j.text.replace(/</g, '&lt;') + '</div>';
+  } catch(e){ $('aiout').innerHTML = '<div class="aibox">🤖 AI not available here (' + e.message + '). Open the hosted link to use it.</div>'; }
+};
+
 // ---------- Within-Factory Navigator: facility knowledge layer ----------
 const FAC_STORE = 'btcv_facilities';
 const loadFac = () => { try { return JSON.parse(localStorage.getItem(FAC_STORE)) || {}; } catch(_){ return {}; } };
@@ -1061,7 +1154,7 @@ function navLoad(r){
 }
 function navMarker(p, bearing){
   if (!nav.marker){
-    const el = document.createElement('div'); el.className = 'navarrow';
+    let el; if ($('tmode').value === 'truck') el = truckMarkerEl(); else { el = document.createElement('div'); el.className = 'navarrow'; }
     nav.marker = new maplibregl.Marker({ element:el, rotationAlignment:'map', pitchAlignment:'map' }).setLngLat(p).addTo(map);
   }
   nav.marker.setLngLat(p).setRotation(bearing);
@@ -1178,6 +1271,15 @@ document.addEventListener('visibilitychange', async () => {       // the screen 
 });
 
 // ---------- GPS simulation: test while moving ----------
+// Truck seen from above, pointing up (rotated to the driving direction)
+const TRUCK_SVG = `<svg class="truckicon" viewBox="0 0 30 54" xmlns="http://www.w3.org/2000/svg">
+  <rect x="3" y="16" width="24" height="36" rx="2" fill="#E8EEF8" stroke="#1B2A4A" stroke-width="1.5"/>
+  <rect x="6" y="20" width="18" height="28" rx="1" fill="#C9D6EA"/>
+  <rect x="5" y="2" width="20" height="13" rx="4" fill="#2F8CFF" stroke="#1B2A4A" stroke-width="1.5"/>
+  <rect x="8" y="4" width="14" height="4" rx="1.5" fill="#0A1428" opacity=".85"/>
+  <rect x="1.5" y="6" width="3" height="4" rx="1" fill="#1B2A4A"/><rect x="25.5" y="6" width="3" height="4" rx="1" fill="#1B2A4A"/>
+</svg>`;
+function truckMarkerEl(){ const el = document.createElement('div'); el.innerHTML = TRUCK_SVG; return el; }
 const sim = { on:false, timer:null, km:0, cum:null, coords:null, total:0, kmps:0, drive:0, marker:null, items:[], warned:new Set(), lastPk:0, busy:false, gpsWatch:null, lastReroute:0 };
 const KM_MI = 1.609344;
 let toastT = null;
@@ -1205,8 +1307,9 @@ function posAt(km){
   return [co[i-1][0] + f * (co[i][0] - co[i-1][0]), co[i-1][1] + f * (co[i][1] - co[i-1][1])];
 }
 function placeTruck(p){
-  if (!sim.marker){ const el = document.createElement('div'); el.className = 'pin truckpin'; el.textContent = '🚚'; sim.marker = new maplibregl.Marker({ element:el }).setLngLat(p).addTo(map); }
+  if (!sim.marker){ sim.marker = new maplibregl.Marker({ element:truckMarkerEl(), rotationAlignment:'map' }).setLngLat(p).addTo(map); }
   else sim.marker.setLngLat(p);
+  if (sim.coords) { const q = posAt(Math.min(sim.total, sim.km + 0.2)); if (q[0] !== p[0] || q[1] !== p[1]) sim.marker.setRotation(bearingOf(p, q)); }
   if ($('simfollow').checked) map.easeTo({ center:p, zoom:Math.max(map.getZoom(), 11), duration:400 });
 }
 function simRender(p){
